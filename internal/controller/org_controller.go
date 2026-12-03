@@ -96,29 +96,7 @@ func (r *OrgReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		}
 		return ctrl.Result{}, nil
 	}
-	var vis g.VisibleType
-	switch org.Spec.Visibility {
-	case "public":
-		vis = g.VisibleTypePublic
-	case "limited":
-		vis = g.VisibleTypeLimited
-	case "private":
-		vis = g.VisibleTypePrivate
-	default:
-		vis = g.VisibleTypePrivate
-	}
-	website := org.Spec.Website
-	if website == "" && gitea.Spec.Ingress.Host != "" {
-		website = "https://" + gitea.Spec.Ingress.Host + "/" + org.GiteaName()
-	}
-	want := &g.Organization{
-		Name:        org.GiteaName(),
-		FullName:    org.Spec.FullName,
-		Description: org.Spec.Description,
-		Website:     website,
-		Location:    org.Spec.Location,
-		Visibility:  org.Spec.Visibility,
-	}
+	want, vis := desiredOrg(org)
 	o, resp, err := h.GetOrg(org.GiteaName())
 	if err != nil && resp.StatusCode != 404 {
 		return ctrl.Result{}, err
@@ -132,7 +110,7 @@ func (r *OrgReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			if _, err := r.h.EditOrg(org.GiteaName(), g.EditOrgOption{
 				FullName:    org.Spec.FullName,
 				Description: org.Spec.Description,
-				Website:     website,
+				Website:     want.Website,
 				Location:    org.Spec.Location,
 				Visibility:  vis,
 			}); err != nil {
@@ -148,7 +126,7 @@ func (r *OrgReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		Name:        org.GiteaName(),
 		FullName:    org.Spec.FullName,
 		Description: org.Spec.Description,
-		Website:     website,
+		Website:     want.Website,
 		Location:    org.Spec.Location,
 		Visibility:  vis,
 	})
@@ -174,22 +152,6 @@ func (r *OrgReconciler) markProvisioned(ctx context.Context, org *hyperv1.Org) e
 		return fmt.Errorf("updating status of Org %s: %w", org.Name, err)
 	}
 	return nil
-}
-
-func compareTeams(team1, team2 *g.Team) bool {
-	if team1.Name != team2.Name {
-		return false
-	}
-	if team1.Description != team2.Description {
-		return false
-	}
-	if team1.CanCreateOrgRepo != team2.CanCreateOrgRepo {
-		return false
-	}
-	if team1.IncludesAllRepositories != team2.IncludesAllRepositories {
-		return false
-	}
-	return true
 }
 
 func (r *OrgReconciler) reconcileTeams(ctx context.Context, org *hyperv1.Org) error {
@@ -247,12 +209,11 @@ func (r *OrgReconciler) upsertTeam(ctx context.Context, team *hyperv1.Team, orgN
 		if err != nil && res.StatusCode != 404 {
 			return err
 		}
-		want := &g.Team{}
 		if res.StatusCode == 200 {
 			if err := r.reconcileMembers(ctx, team, id, policy); err != nil {
 				return err
 			}
-			if !compareTeams(want, fetched) {
+			if teamNeedsEdit(fetched, team, access) {
 				if _, err := r.h.EditTeam(fetched.ID, g.EditTeamOption{
 					Description:             &team.Description,
 					CanCreateOrgRepo:        &team.CreateOrgRepo,
@@ -266,7 +227,7 @@ func (r *OrgReconciler) upsertTeam(ctx context.Context, team *hyperv1.Team, orgN
 					return err
 				}
 			}
-			return nil
+			return syncTeamVisibility(ctx, r.h, fetched.ID, team)
 		}
 	}
 	t, _, err := r.h.CreateTeam(orgName, g.CreateTeamOption{
@@ -280,6 +241,9 @@ func (r *OrgReconciler) upsertTeam(ctx context.Context, team *hyperv1.Team, orgN
 	})
 	if err != nil {
 		logger.Error(err, "failed to create team", "team", team.Name)
+		return err
+	}
+	if err := syncTeamVisibility(ctx, r.h, t.ID, team); err != nil {
 		return err
 	}
 	return r.reconcileMembers(ctx, team, t.ID, policy)
@@ -380,6 +344,27 @@ func compare(fetch, req *g.Organization) bool {
 	}
 
 	return true
+}
+
+// desiredOrg returns the organization as the spec describes it, and its
+// visibility (private when the spec's is unset or unknown). Fields the spec
+// leaves empty are empty in Gitea too.
+func desiredOrg(org *hyperv1.Org) (*g.Organization, g.VisibleType) {
+	vis := g.VisibleTypePrivate
+	switch org.Spec.Visibility {
+	case "public":
+		vis = g.VisibleTypePublic
+	case "limited":
+		vis = g.VisibleTypeLimited
+	}
+	return &g.Organization{
+		Name:        org.GiteaName(),
+		FullName:    org.Spec.FullName,
+		Description: org.Spec.Description,
+		Website:     org.Spec.Website,
+		Location:    org.Spec.Location,
+		Visibility:  string(vis),
+	}, vis
 }
 
 // SetupWithManager sets up the controller with the Manager.

@@ -40,3 +40,51 @@ func TestTeamAccessFor(t *testing.T) {
 		}
 	}
 }
+
+// Teams as Gitea 1.27 reports them on the live instance.
+func liveOwnersTeam() *g.Team {
+	return &g.Team{Name: "Owners", Permission: g.AccessModeOwner, CanCreateOrgRepo: true, IncludesAllRepositories: true,
+		UnitsMap: map[string]string{"repo.code": "owner", "repo.issues": "owner"}}
+}
+
+func liveDevelopmentTeam() *g.Team {
+	return &g.Team{Name: "Development", Description: "Development", Permission: g.AccessModeNone, CanCreateOrgRepo: true,
+		UnitsMap: map[string]string{"repo.code": "write", "repo.issues": "write", "repo.pulls": "write", "repo.wiki": "write",
+			"repo.releases": "write", "repo.projects": "write", "repo.packages": "write", "repo.actions": "write",
+			"repo.ext_issues": "none", "repo.ext_wiki": "none"}}
+}
+
+func TestTeamNeedsEditIsFalseForMatchingLiveTeams(t *testing.T) {
+	owners := &hyperv1.Team{Name: "Owners", Permission: "owner", CreateOrgRepo: true, IncludeAllRepos: true}
+	if teamNeedsEdit(liveOwnersTeam(), owners, teamAccessFor(owners)) {
+		t.Fatal("Owners matches but would be edited")
+	}
+	development := &hyperv1.Team{Name: "Development", Description: "Development", CreateOrgRepo: true,
+		UnitsMap: map[string]hyperv1.TeamUnitAccess{"repo.code": "write", "repo.issues": "write", "repo.pulls": "write",
+			"repo.wiki": "write", "repo.releases": "write", "repo.projects": "write", "repo.packages": "write", "repo.actions": "write"}}
+	if teamNeedsEdit(liveDevelopmentTeam(), development, teamAccessFor(development)) {
+		t.Fatal("Development matches (units it leaves out are none) but would be edited")
+	}
+}
+
+func TestTeamNeedsEditDetectsDrift(t *testing.T) {
+	base := func() *hyperv1.Team {
+		return &hyperv1.Team{Name: "Development", Description: "Development", CreateOrgRepo: true,
+			UnitsMap: map[string]hyperv1.TeamUnitAccess{"repo.code": "write", "repo.issues": "write", "repo.pulls": "write",
+				"repo.wiki": "write", "repo.releases": "write", "repo.projects": "write", "repo.packages": "write", "repo.actions": "write"}}
+	}
+	for name, change := range map[string]func(*hyperv1.Team){
+		"description":     func(t *hyperv1.Team) { t.Description = "" },
+		"createOrgRepo":   func(t *hyperv1.Team) { t.CreateOrgRepo = false },
+		"includeAllRepos": func(t *hyperv1.Team) { t.IncludeAllRepos = true },
+		"unit level":      func(t *hyperv1.Team) { t.UnitsMap["repo.wiki"] = "read" },
+		"extra unit":      func(t *hyperv1.Team) { t.UnitsMap["repo.ext_wiki"] = "read" },
+		"to admin":        func(t *hyperv1.Team) { t.Permission = "admin"; t.UnitsMap = nil },
+	} {
+		team := base()
+		change(team)
+		if !teamNeedsEdit(liveDevelopmentTeam(), team, teamAccessFor(team)) {
+			t.Errorf("%s: drift not detected", name)
+		}
+	}
+}

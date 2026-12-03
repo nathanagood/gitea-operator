@@ -110,6 +110,11 @@ type GiteaReconciler struct {
 	client.Client
 	Recorder events.EventRecorder
 	Scheme   *runtime.Scheme
+
+	// externalOnly is set at startup when no supported Postgres operator
+	// (CloudNativePG or Zalando) is installed. Only Gitea resources with
+	// spec.external can then be served.
+	externalOnly bool
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=gitea,verbs=get;list;watch;create;update;patch;delete
@@ -152,6 +157,12 @@ func (r *GiteaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		logger.Error(err, "failed to get Gitea")
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if gitea.IsExternal() {
+		return r.reconcileExternal(ctx, &gitea)
+	}
+	if r.externalOnly {
+		return ctrl.Result{}, r.refuseManagedGitea(ctx, &gitea)
 	}
 	res, err := r.reconcileGitea(ctx, &gitea)
 	if err != nil {
@@ -2605,53 +2616,53 @@ func (r *GiteaReconciler) upsertGiteaIngress(ctx context.Context, gitea *hyperv1
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *GiteaReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	cnpgEnabled := false
-	zalandoEnabled := false
+	owned, found := postgresOwnedTypes(
+		checkCRDExists(cnpgv1.SchemeGroupVersion.WithKind("Cluster")),
+		checkCRDExists(zalandov1.SchemeGroupVersion.WithKind("Postgresql")),
+	)
+	if !found {
+		r.externalOnly = true
+		mgr.GetLogger().Info("no supported Postgres operator (CloudNativePG or Zalando) found: " +
+			"serving only Gitea resources with spec.external. Restart the operator after installing one.")
+	}
+	b := ctrl.NewControllerManagedBy(mgr).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 3}).
+		Owns(&corev1.Service{}).
+		Owns(&corev1.Secret{}).
+		Owns(&corev1.ServiceAccount{}).
+		Owns(&appsv1.StatefulSet{}).
+		Owns(&netv1.Ingress{})
+	for _, obj := range owned {
+		b = b.Owns(obj)
+	}
+	return b.For(&hyperv1.Gitea{}).Complete(r)
+}
 
-	if checkCRDExists(cnpgv1.SchemeGroupVersion.WithKind("Cluster")) {
-		cnpgEnabled = true
+// postgresOwnedTypes returns the Postgres resources the controller owns for
+// the operators that are installed, and whether any is.
+func postgresOwnedTypes(cnpg, zalando bool) ([]client.Object, bool) {
+	var owned []client.Object
+	if zalando {
+		owned = append(owned, &zalandov1.Postgresql{})
 	}
-	if checkCRDExists(zalandov1.SchemeGroupVersion.WithKind("Postgresql")) {
-		zalandoEnabled = true
+	if cnpg {
+		owned = append(owned, &cnpgv1.Cluster{})
 	}
-	if cnpgEnabled && zalandoEnabled {
-		return ctrl.NewControllerManagedBy(mgr).
-			WithOptions(controller.Options{MaxConcurrentReconciles: 3}).
-			Owns(&corev1.Service{}).
-			Owns(&corev1.Secret{}).
-			Owns(&corev1.ServiceAccount{}).
-			Owns(&zalandov1.Postgresql{}).
-			Owns(&cnpgv1.Cluster{}).
-			Owns(&appsv1.StatefulSet{}).
-			Owns(&netv1.Ingress{}).
-			For(&hyperv1.Gitea{}).
-			Complete(r)
+	return owned, len(owned) > 0
+}
+
+// refuseManagedGitea marks a Gitea the operator cannot run, because no
+// Postgres operator is installed, as not ready. Nothing is created.
+func (r *GiteaReconciler) refuseManagedGitea(ctx context.Context, gitea *hyperv1.Gitea) error {
+	const msg = "no supported Postgres operator (CloudNativePG or Zalando) is installed; " +
+		"install one and restart the operator, or use spec.external"
+	cond := meta.FindStatusCondition(gitea.Status.Conditions, "Ready")
+	if cond != nil && cond.Reason == "NoPostgresOperator" && !gitea.Status.Ready {
+		return nil
 	}
-	if zalandoEnabled {
-		return ctrl.NewControllerManagedBy(mgr).
-			WithOptions(controller.Options{MaxConcurrentReconciles: 3}).
-			Owns(&corev1.Service{}).
-			Owns(&corev1.Secret{}).
-			Owns(&corev1.ServiceAccount{}).
-			Owns(&zalandov1.Postgresql{}).
-			Owns(&appsv1.StatefulSet{}).
-			Owns(&netv1.Ingress{}).
-			For(&hyperv1.Gitea{}).
-			Complete(r)
-	}
-	if cnpgEnabled {
-		return ctrl.NewControllerManagedBy(mgr).
-			WithOptions(controller.Options{MaxConcurrentReconciles: 3}).
-			Owns(&corev1.Service{}).
-			Owns(&corev1.Secret{}).
-			Owns(&corev1.ServiceAccount{}).
-			Owns(&cnpgv1.Cluster{}).
-			Owns(&appsv1.StatefulSet{}).
-			Owns(&netv1.Ingress{}).
-			For(&hyperv1.Gitea{}).
-			Complete(r)
-	}
-	return fmt.Errorf("no supported Postgres CRD detected")
+	log.FromContext(ctx).Info("cannot run Gitea: " + msg)
+	gitea.Status.Ready = false
+	return r.setCondition(ctx, gitea, "Ready", metav1.ConditionFalse, "NoPostgresOperator", msg)
 }
 
 func checkCRDExists(gvk schema.GroupVersionKind) bool {

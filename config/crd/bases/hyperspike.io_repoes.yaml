@@ -64,9 +64,117 @@ spec:
               auto_init:
                 description: Whether the repository should be auto-intialized?
                 type: boolean
+              branch_protections:
+                description: |-
+                  BranchProtections are the repository's branch protection rules, in
+                  priority order (the first matches first). When set (even to []), rules
+                  not listed are deleted; when unset, rules are left alone. A field left
+                  out has Gitea's default (off, empty or zero).
+                items:
+                  description: |-
+                    BranchProtection is a Gitea branch protection rule. Field names are those of
+                    Gitea's API.
+                  properties:
+                    approvals_whitelist_teams:
+                      items:
+                        type: string
+                      type: array
+                    approvals_whitelist_username:
+                      items:
+                        type: string
+                      type: array
+                    block_admin_merge_override:
+                      type: boolean
+                    block_on_official_review_requests:
+                      type: boolean
+                    block_on_outdated_branch:
+                      type: boolean
+                    block_on_rejected_reviews:
+                      type: boolean
+                    bypass_allowlist_teams:
+                      items:
+                        type: string
+                      type: array
+                    bypass_allowlist_usernames:
+                      items:
+                        type: string
+                      type: array
+                    dismiss_stale_approvals:
+                      type: boolean
+                    enable_approvals_whitelist:
+                      type: boolean
+                    enable_bypass_allowlist:
+                      type: boolean
+                    enable_force_push:
+                      type: boolean
+                    enable_force_push_allowlist:
+                      type: boolean
+                    enable_merge_whitelist:
+                      type: boolean
+                    enable_push:
+                      type: boolean
+                    enable_push_whitelist:
+                      type: boolean
+                    enable_status_check:
+                      type: boolean
+                    force_push_allowlist_deploy_keys:
+                      type: boolean
+                    force_push_allowlist_teams:
+                      items:
+                        type: string
+                      type: array
+                    force_push_allowlist_usernames:
+                      items:
+                        type: string
+                      type: array
+                    ignore_stale_approvals:
+                      type: boolean
+                    merge_whitelist_teams:
+                      items:
+                        type: string
+                      type: array
+                    merge_whitelist_usernames:
+                      items:
+                        type: string
+                      type: array
+                    protected_file_patterns:
+                      type: string
+                    push_whitelist_deploy_keys:
+                      type: boolean
+                    push_whitelist_teams:
+                      items:
+                        type: string
+                      type: array
+                    push_whitelist_usernames:
+                      items:
+                        type: string
+                      type: array
+                    require_signed_commits:
+                      type: boolean
+                    required_approvals:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    rule_name:
+                      description: RuleName is the branch name or glob pattern the
+                        rule protects.
+                      minLength: 1
+                      type: string
+                    status_check_contexts:
+                      items:
+                        type: string
+                      type: array
+                    unprotected_file_patterns:
+                      type: string
+                  required:
+                  - rule_name
+                  type: object
+                type: array
               default_branch:
-                description: DefaultBranch of the repository (used when initializes
-                  and in template)
+                description: |-
+                  DefaultBranch of the repository. It is set on creation and kept in line
+                  afterwards. On a repository with commits, Gitea rejects a branch that
+                  does not exist.
                 type: string
               description:
                 description: a brief explanation of the repo
@@ -131,6 +239,82 @@ spec:
               readme:
                 description: Readme of the repository to create
                 type: string
+              settings:
+                description: |-
+                  Settings are repository settings (Settings > Repository and Advanced
+                  Settings in the web UI). Each field is applied only when set; unset
+                  fields are left as they are in Gitea.
+                properties:
+                  allow_fast_forward_only_merge:
+                    type: boolean
+                  allow_manual_merge:
+                    type: boolean
+                  allow_merge_commits:
+                    type: boolean
+                  allow_merge_update:
+                    type: boolean
+                  allow_rebase:
+                    type: boolean
+                  allow_rebase_explicit:
+                    type: boolean
+                  allow_rebase_update:
+                    type: boolean
+                  allow_squash_merge:
+                    type: boolean
+                  autodetect_manual_merge:
+                    type: boolean
+                  default_allow_maintainer_edit:
+                    type: boolean
+                  default_delete_branch_after_merge:
+                    type: boolean
+                  default_merge_style:
+                    enum:
+                    - merge
+                    - rebase
+                    - rebase-merge
+                    - squash
+                    - fast-forward-only
+                    - manually-merged
+                    type: string
+                  default_update_style:
+                    enum:
+                    - merge
+                    - rebase
+                    type: string
+                  has_actions:
+                    type: boolean
+                  has_code:
+                    type: boolean
+                  has_issues:
+                    type: boolean
+                  has_packages:
+                    type: boolean
+                  has_projects:
+                    type: boolean
+                  has_pull_requests:
+                    type: boolean
+                  has_releases:
+                    type: boolean
+                  has_wiki:
+                    type: boolean
+                  ignore_whitespace_conflicts:
+                    type: boolean
+                  projects_mode:
+                    enum:
+                    - all
+                    - repo
+                    - owner
+                    type: string
+                type: object
+              teams:
+                description: |-
+                  Teams of the owning org that have access to this repository, by Gitea
+                  team name. Teams that include all repositories, and the Owners team,
+                  have access anyway and are ignored here. When set (even to []), teams
+                  not listed lose access; when unset, team access is left alone.
+                items:
+                  type: string
+                type: array
               template:
                 description: Whether the repository is template
                 type: boolean

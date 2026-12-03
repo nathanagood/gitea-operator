@@ -75,6 +75,7 @@ type giteaAuthSource struct {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods/exec,verbs=create
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;patch
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
 // Reconcile creates or updates the Gitea authentication source described by an Auth.
@@ -95,6 +96,9 @@ func (r *AuthReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	if !gitea.Status.Ready {
 		return ctrl.Result{RequeueAfter: authWaitInterval}, r.setReady(ctx, auth, metav1.ConditionFalse, "InstanceNotReady", "waiting for Gitea instance "+gitea.Name)
+	}
+	if problem := externalAuthProblem(gitea); problem != "" {
+		return ctrl.Result{RequeueAfter: authResyncInterval}, r.setReady(ctx, auth, metav1.ConditionFalse, "ExternalInstanceIncomplete", problem)
 	}
 	pod, err := r.giteaPod(ctx, gitea)
 	if errors.Is(err, errNoGiteaPod) {
@@ -347,14 +351,38 @@ func (r *AuthReconciler) giteaInstance(ctx context.Context, auth *hyperv1.Auth) 
 	return gitea, nil
 }
 
-// giteaPod returns a ready pod of the Gitea instance's StatefulSet.
-func (r *AuthReconciler) giteaPod(ctx context.Context, gitea *hyperv1.Gitea) (*corev1.Pod, error) {
-	pods := &corev1.PodList{}
-	if err := r.List(ctx, pods, client.InNamespace(gitea.Namespace), client.MatchingLabels{
+// externalAuthProblem returns why Auth resources cannot be applied to an
+// external instance, or "" when they can. The operator needs to know which
+// pods to run `gitea admin auth` in and which workload to restart.
+func externalAuthProblem(gitea *hyperv1.Gitea) string {
+	if !gitea.IsExternal() {
+		return ""
+	}
+	if len(gitea.Spec.External.PodSelector) == 0 {
+		return "Gitea " + gitea.Name + " is external: set spec.external.podSelector to manage authentication sources"
+	}
+	if gitea.Spec.External.Workload == nil {
+		return "Gitea " + gitea.Name + " is external: set spec.external.workload to manage authentication sources"
+	}
+	return ""
+}
+
+// giteaPodLabels returns the labels that select the instance's Gitea pods.
+func giteaPodLabels(gitea *hyperv1.Gitea) map[string]string {
+	if gitea.IsExternal() {
+		return gitea.Spec.External.PodSelector
+	}
+	return map[string]string{
 		"app.kubernetes.io/name":      Gitea,
 		"app.kubernetes.io/component": "deployment",
 		"app.kubernetes.io/instance":  gitea.Name,
-	}); err != nil {
+	}
+}
+
+// giteaPod returns a ready Gitea pod of the instance.
+func (r *AuthReconciler) giteaPod(ctx context.Context, gitea *hyperv1.Gitea) (*corev1.Pod, error) {
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(gitea.Namespace), client.MatchingLabels(giteaPodLabels(gitea))); err != nil {
 		return nil, fmt.Errorf("listing gitea pods: %w", err)
 	}
 	for i := range pods.Items {

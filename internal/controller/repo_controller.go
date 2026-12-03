@@ -59,6 +59,18 @@ type repoAPI interface {
 	EditRepo(owner, name string, opt g.EditRepoOption) (*g.Repository, *g.Response, error)
 	DeleteRepo(owner, name string) (*g.Response, error)
 	PushMirrors(owner, name string, opt g.CreatePushMirrorOption) (*g.PushMirrorResponse, *g.Response, error)
+
+	GetRepoTeams(owner, name string) ([]*g.Team, *g.Response, error)
+	AddRepoTeam(owner, name, team string) (*g.Response, error)
+	RemoveRepoTeam(owner, name, team string) (*g.Response, error)
+
+	// The SDK lacks some of the fields these carry, so they use JSON directly.
+	RepoJSON(ctx context.Context, owner, name string) (map[string]any, error)
+	PatchRepo(ctx context.Context, owner, name string, fields map[string]any) error
+	BranchProtectionsJSON(ctx context.Context, owner, name string) ([]map[string]any, error)
+	CreateBranchProtectionJSON(ctx context.Context, owner, name string, rule map[string]any) error
+	EditBranchProtectionJSON(ctx context.Context, owner, name, rule string, fields map[string]any) error
+	DeleteBranchProtectionJSON(ctx context.Context, owner, name, rule string) error
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=repoes,verbs=get;list;watch;create;update;patch;delete
@@ -165,8 +177,9 @@ func (r *RepoReconciler) removeFinalizer(ctx context.Context, repo *hyperv1.Repo
 }
 
 // syncRepo creates the org repository if it does not exist, then applies any
-// differences in name (letter case only), description, visibility and archived
-// state.
+// differences in name (letter case only), description, visibility, archived
+// state and default branch, and the settings, team access and branch
+// protection rules the spec sets.
 func syncRepo(ctx context.Context, api repoAPI, owner string, repo *hyperv1.Repo) error {
 	name := repo.GiteaName()
 	current, resp, err := api.GetRepo(owner, name)
@@ -180,7 +193,22 @@ func syncRepo(ctx context.Context, api repoAPI, owner string, repo *hyperv1.Repo
 		return fmt.Errorf("getting repository %s/%s: %w", owner, name, err)
 	}
 
-	edit, changed := repoEdits(current, name, &repo.Spec)
+	if err := applyRepoEdits(ctx, api, owner, current, &repo.Spec, name); err != nil {
+		return err
+	}
+	if err := syncRepoSettings(ctx, api, owner, name, repo.Spec.Settings); err != nil {
+		return err
+	}
+	if err := syncRepoTeams(ctx, api, owner, name, repo.Spec.Teams); err != nil {
+		return err
+	}
+	return syncBranchProtections(ctx, api, owner, name, repo.Spec.BranchProtections)
+}
+
+// applyRepoEdits brings the name's letter case, description, visibility,
+// archived state and default branch in line with the spec.
+func applyRepoEdits(ctx context.Context, api repoAPI, owner string, current *g.Repository, spec *hyperv1.RepoSpec, name string) error {
+	edit, changed := repoEdits(current, name, spec)
 	if !changed {
 		return nil
 	}
@@ -249,6 +277,10 @@ func repoEdits(current *g.Repository, name string, spec *hyperv1.RepoSpec) (g.Ed
 	}
 	if current.Archived != spec.Archived {
 		edit.Archived = &spec.Archived
+		changed = true
+	}
+	if spec.DefaultBranch != "" && current.DefaultBranch != spec.DefaultBranch {
+		edit.DefaultBranch = &spec.DefaultBranch
 		changed = true
 	}
 	return edit, changed

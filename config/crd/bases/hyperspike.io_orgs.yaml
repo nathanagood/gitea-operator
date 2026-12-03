@@ -143,6 +143,15 @@ spec:
                         Use this for teams whose units have different levels. For read/write
                         teams it replaces `units` and `permission`.
                       type: object
+                    visibility:
+                      description: |-
+                        Visibility of the team within the organization (Gitea 1.27 and later).
+                        When unset, the operator leaves it as it is in Gitea.
+                      enum:
+                      - public
+                      - limited
+                      - private
+                      type: string
                   required:
                   - name
                   type: object

@@ -57,7 +57,9 @@ type RepoSpec struct {
 	License string `json:"license,omitempty"`
 	// Readme of the repository to create
 	Readme string `json:"readme,omitempty"`
-	// DefaultBranch of the repository (used when initializes and in template)
+	// DefaultBranch of the repository. It is set on creation and kept in line
+	// afterwards. On a repository with commits, Gitea rejects a branch that
+	// does not exist.
 	DefaultBranch string `json:"default_branch,omitempty"`
 	// TrustModel of the repository
 	TrustModel string `json:"trust_model,omitempty"`
@@ -66,6 +68,109 @@ type RepoSpec struct {
 
 	User *UserRef `json:"user,omitempty"`
 	Org  *OrgRef  `json:"org,omitempty"`
+
+	// Teams of the owning org that have access to this repository, by Gitea
+	// team name. Teams that include all repositories, and the Owners team,
+	// have access anyway and are ignored here. When set (even to []), teams
+	// not listed lose access; when unset, team access is left alone.
+	// +optional
+	Teams *[]string `json:"teams,omitempty"`
+
+	// BranchProtections are the repository's branch protection rules, in
+	// priority order (the first matches first). When set (even to []), rules
+	// not listed are deleted; when unset, rules are left alone. A field left
+	// out has Gitea's default (off, empty or zero).
+	// +optional
+	BranchProtections *[]BranchProtection `json:"branch_protections,omitempty"`
+
+	// Settings are repository settings (Settings > Repository and Advanced
+	// Settings in the web UI). Each field is applied only when set; unset
+	// fields are left as they are in Gitea.
+	// +optional
+	Settings *RepoSettings `json:"settings,omitempty"`
+}
+
+// BranchProtection is a Gitea branch protection rule. Field names are those of
+// Gitea's API.
+type BranchProtection struct {
+	// RuleName is the branch name or glob pattern the rule protects.
+	// +kubebuilder:validation:MinLength=1
+	RuleName string `json:"rule_name"`
+
+	EnablePush              bool     `json:"enable_push,omitempty"`
+	EnablePushWhitelist     bool     `json:"enable_push_whitelist,omitempty"`
+	PushWhitelistUsernames  []string `json:"push_whitelist_usernames,omitempty"`
+	PushWhitelistTeams      []string `json:"push_whitelist_teams,omitempty"`
+	PushWhitelistDeployKeys bool     `json:"push_whitelist_deploy_keys,omitempty"`
+
+	EnableForcePush              bool     `json:"enable_force_push,omitempty"`
+	EnableForcePushAllowlist     bool     `json:"enable_force_push_allowlist,omitempty"`
+	ForcePushAllowlistUsernames  []string `json:"force_push_allowlist_usernames,omitempty"`
+	ForcePushAllowlistTeams      []string `json:"force_push_allowlist_teams,omitempty"`
+	ForcePushAllowlistDeployKeys bool     `json:"force_push_allowlist_deploy_keys,omitempty"`
+
+	EnableMergeWhitelist    bool     `json:"enable_merge_whitelist,omitempty"`
+	MergeWhitelistUsernames []string `json:"merge_whitelist_usernames,omitempty"`
+	MergeWhitelistTeams     []string `json:"merge_whitelist_teams,omitempty"`
+
+	EnableBypassAllowlist    bool     `json:"enable_bypass_allowlist,omitempty"`
+	BypassAllowlistUsernames []string `json:"bypass_allowlist_usernames,omitempty"`
+	BypassAllowlistTeams     []string `json:"bypass_allowlist_teams,omitempty"`
+
+	EnableStatusCheck   bool     `json:"enable_status_check,omitempty"`
+	StatusCheckContexts []string `json:"status_check_contexts,omitempty"`
+
+	// +kubebuilder:validation:Minimum=0
+	RequiredApprovals          int64    `json:"required_approvals,omitempty"`
+	EnableApprovalsWhitelist   bool     `json:"enable_approvals_whitelist,omitempty"`
+	ApprovalsWhitelistUsername []string `json:"approvals_whitelist_username,omitempty"`
+	ApprovalsWhitelistTeams    []string `json:"approvals_whitelist_teams,omitempty"`
+
+	BlockOnRejectedReviews        bool `json:"block_on_rejected_reviews,omitempty"`
+	BlockOnOfficialReviewRequests bool `json:"block_on_official_review_requests,omitempty"`
+	BlockOnOutdatedBranch         bool `json:"block_on_outdated_branch,omitempty"`
+	DismissStaleApprovals         bool `json:"dismiss_stale_approvals,omitempty"`
+	IgnoreStaleApprovals          bool `json:"ignore_stale_approvals,omitempty"`
+	RequireSignedCommits          bool `json:"require_signed_commits,omitempty"`
+	BlockAdminMergeOverride       bool `json:"block_admin_merge_override,omitempty"`
+
+	ProtectedFilePatterns   string `json:"protected_file_patterns,omitempty"`
+	UnprotectedFilePatterns string `json:"unprotected_file_patterns,omitempty"`
+}
+
+// RepoSettings are repository settings Gitea's API can both read and change.
+// Field names are those of Gitea's API.
+type RepoSettings struct {
+	HasCode         *bool `json:"has_code,omitempty"`
+	HasIssues       *bool `json:"has_issues,omitempty"`
+	HasWiki         *bool `json:"has_wiki,omitempty"`
+	HasPullRequests *bool `json:"has_pull_requests,omitempty"`
+	HasProjects     *bool `json:"has_projects,omitempty"`
+	HasReleases     *bool `json:"has_releases,omitempty"`
+	HasPackages     *bool `json:"has_packages,omitempty"`
+	HasActions      *bool `json:"has_actions,omitempty"`
+
+	// +kubebuilder:validation:Enum=all;repo;owner
+	ProjectsMode *string `json:"projects_mode,omitempty"`
+
+	AllowMergeCommits         *bool `json:"allow_merge_commits,omitempty"`
+	AllowRebase               *bool `json:"allow_rebase,omitempty"`
+	AllowRebaseExplicit       *bool `json:"allow_rebase_explicit,omitempty"`
+	AllowSquashMerge          *bool `json:"allow_squash_merge,omitempty"`
+	AllowFastForwardOnlyMerge *bool `json:"allow_fast_forward_only_merge,omitempty"`
+	AllowManualMerge          *bool `json:"allow_manual_merge,omitempty"`
+	AutodetectManualMerge     *bool `json:"autodetect_manual_merge,omitempty"`
+	AllowRebaseUpdate         *bool `json:"allow_rebase_update,omitempty"`
+	AllowMergeUpdate          *bool `json:"allow_merge_update,omitempty"`
+
+	// +kubebuilder:validation:Enum=merge;rebase;rebase-merge;squash;fast-forward-only;manually-merged
+	DefaultMergeStyle *string `json:"default_merge_style,omitempty"`
+	// +kubebuilder:validation:Enum=merge;rebase
+	DefaultUpdateStyle *string `json:"default_update_style,omitempty"`
+
+	DefaultDeleteBranchAfterMerge *bool `json:"default_delete_branch_after_merge,omitempty"`
+	DefaultAllowMaintainerEdit    *bool `json:"default_allow_maintainer_edit,omitempty"`
+	IgnoreWhitespaceConflicts     *bool `json:"ignore_whitespace_conflicts,omitempty"`
 }
 
 type MirrorSpec struct {

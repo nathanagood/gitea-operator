@@ -69,3 +69,44 @@ func teamAccessFor(team *hyperv1.Team) teamAccess {
 	}
 	return teamAccess{Permission: perm, Units: units}
 }
+
+// teamNeedsEdit reports whether Gitea's team differs from the spec in anything
+// EditTeam would set: the description, the org-wide flags, or the access
+// that access (from teamAccessFor) grants.
+func teamNeedsEdit(fetched *g.Team, team *hyperv1.Team, access teamAccess) bool {
+	if fetched.Description != team.Description ||
+		fetched.CanCreateOrgRepo != team.CreateOrgRepo ||
+		fetched.IncludesAllRepositories != team.IncludeAllRepos {
+		return true
+	}
+	if access.Permission == g.AccessModeOwner || access.Permission == g.AccessModeAdmin ||
+		fetched.Permission == g.AccessModeOwner || fetched.Permission == g.AccessModeAdmin {
+		return fetched.Permission != access.Permission
+	}
+	return !maps.Equal(unitAccess(fetched.UnitsMap), unitAccess(wantedUnitsMap(access)))
+}
+
+// wantedUnitsMap is the access per unit that access grants.
+func wantedUnitsMap(access teamAccess) map[string]string {
+	if len(access.UnitsMap) > 0 {
+		return access.UnitsMap
+	}
+	units := make(map[string]string, len(access.Units))
+	for _, unit := range access.Units {
+		units[string(unit)] = string(access.Permission)
+	}
+	return units
+}
+
+// unitAccess returns the access to every team unit, "none" where m has none.
+func unitAccess(m map[string]string) map[string]string {
+	out := make(map[string]string, len(allTeamUnits))
+	for _, unit := range allTeamUnits {
+		level := m[string(unit)]
+		if level == "" {
+			level = string(g.AccessModeNone)
+		}
+		out[string(unit)] = level
+	}
+	return out
+}

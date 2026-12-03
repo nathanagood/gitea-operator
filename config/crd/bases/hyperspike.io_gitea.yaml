@@ -74,6 +74,74 @@ spec:
                   DNS names. It is detected when unset, and the detected value is not
                   written back here.
                 type: string
+              external:
+                description: |-
+                  External points the operator at a Gitea that something else installed
+                  and runs, such as a Helm release. The operator then creates nothing for
+                  the instance (no StatefulSet, database, Service or Ingress) and every
+                  other field except ingress.host is ignored. It only checks that the API
+                  answers, and Orgs, Repos and Users on the instance are managed through
+                  that API. Auth resources need podSelector and workload as well.
+                  ingress.host, if set, is the public host name, used for Org websites.
+                  It cannot be added to or removed from an existing Gitea.
+                properties:
+                  adminSecretRef:
+                    description: |-
+                      AdminSecretRef is the Secret, in the Gitea resource's namespace, that
+                      holds an API token of a Gitea site administrator.
+                    properties:
+                      key:
+                        default: token
+                        description: Key in the Secret's data. Defaults to "token".
+                        type: string
+                      name:
+                        description: Name of the Secret.
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  podSelector:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      PodSelector selects the instance's Gitea pods, in the Gitea resource's
+                      namespace. Auth resources run `gitea admin auth` in a ready one, in its
+                      container named "gitea". Required for Auth resources on this instance.
+                    type: object
+                  url:
+                    description: |-
+                      URL is the Gitea base URL as the operator reaches it, for example the
+                      in-cluster Service: http://gitea-http.techzone-gitea.svc:3000. HTTPS
+                      URLs must have a certificate the operator's system trust store accepts.
+                    pattern: ^https?://[^/\s]+(/[^\s]*)?$
+                    type: string
+                  workload:
+                    description: |-
+                      Workload is the Deployment or StatefulSet that runs those pods. Gitea
+                      loads authentication sources only at startup, so after an Auth change
+                      the operator restarts it by setting an annotation on its pod template,
+                      as `kubectl rollout restart` does. Required for Auth resources on this
+                      instance.
+                    properties:
+                      kind:
+                        description: Kind of the workload.
+                        enum:
+                        - Deployment
+                        - StatefulSet
+                        type: string
+                      name:
+                        description: Name of the workload.
+                        minLength: 1
+                        type: string
+                    required:
+                    - kind
+                    - name
+                    type: object
+                required:
+                - adminSecretRef
+                - url
+                type: object
               externalSSH:
                 description: Create a loadbalancer for ssh access
                 type: boolean
@@ -228,6 +296,9 @@ spec:
             - ready
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: spec.external cannot be added to or removed from an existing Gitea
+          rule: has(self.spec.external) == has(oldSelf.spec.external)
     served: true
     storage: true
     subresources:

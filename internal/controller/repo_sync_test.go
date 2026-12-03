@@ -3,7 +3,10 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,10 +25,17 @@ type fakeRepoAPI struct {
 	mirrors []g.CreatePushMirrorOption
 	deletes []string
 	getErr  error
+
+	// Keyed by repoKey("owner/name").
+	teams       map[string][]*g.Team
+	settings    map[string]map[string]any
+	protections map[string][]map[string]any
+	writes      []string // "add-team x", "patch k1,k2", "create-rule r", ...
 }
 
 func newFakeRepoAPI(existing ...*g.Repository) *fakeRepoAPI {
-	f := &fakeRepoAPI{repos: map[string]*g.Repository{}}
+	f := &fakeRepoAPI{repos: map[string]*g.Repository{}, teams: map[string][]*g.Team{},
+		settings: map[string]map[string]any{}, protections: map[string][]map[string]any{}}
 	for _, r := range existing {
 		if r.Name == "" {
 			r.Name = r.FullName[strings.Index(r.FullName, "/")+1:]
@@ -57,7 +67,7 @@ func (f *fakeRepoAPI) GetRepo(owner, name string) (*g.Repository, *g.Response, e
 
 func (f *fakeRepoAPI) CreateOrgRepo(org string, opt g.CreateRepoOption) (*g.Repository, *g.Response, error) {
 	f.creates = append(f.creates, opt)
-	r := &g.Repository{FullName: org + "/" + opt.Name, Name: opt.Name, Description: opt.Description, Private: opt.Private}
+	r := &g.Repository{FullName: org + "/" + opt.Name, Name: opt.Name, Description: opt.Description, Private: opt.Private, DefaultBranch: opt.DefaultBranch}
 	f.repos[repoKey(r.FullName)] = r
 	copied := *r
 	return &copied, response(http.StatusCreated), nil
@@ -79,6 +89,9 @@ func (f *fakeRepoAPI) EditRepo(owner, name string, opt g.EditRepoOption) (*g.Rep
 	if opt.Archived != nil {
 		r.Archived = *opt.Archived
 	}
+	if opt.DefaultBranch != nil {
+		r.DefaultBranch = *opt.DefaultBranch
+	}
 	return r, response(http.StatusOK), nil
 }
 
@@ -95,6 +108,78 @@ func (f *fakeRepoAPI) DeleteRepo(owner, name string) (*g.Response, error) {
 func (f *fakeRepoAPI) PushMirrors(_, _ string, opt g.CreatePushMirrorOption) (*g.PushMirrorResponse, *g.Response, error) {
 	f.mirrors = append(f.mirrors, opt)
 	return &g.PushMirrorResponse{}, response(http.StatusOK), nil
+}
+
+func (f *fakeRepoAPI) GetRepoTeams(owner, name string) ([]*g.Team, *g.Response, error) {
+	return f.teams[repoKey(owner+"/"+name)], response(http.StatusOK), nil
+}
+
+func (f *fakeRepoAPI) AddRepoTeam(owner, name, team string) (*g.Response, error) {
+	key := repoKey(owner + "/" + name)
+	f.teams[key] = append(f.teams[key], &g.Team{Name: team, Permission: g.AccessModeWrite})
+	f.writes = append(f.writes, "add-team "+team)
+	return response(http.StatusNoContent), nil
+}
+
+func (f *fakeRepoAPI) RemoveRepoTeam(owner, name, team string) (*g.Response, error) {
+	key := repoKey(owner + "/" + name)
+	kept := f.teams[key][:0]
+	for _, t := range f.teams[key] {
+		if !strings.EqualFold(t.Name, team) {
+			kept = append(kept, t)
+		}
+	}
+	f.teams[key] = kept
+	f.writes = append(f.writes, "remove-team "+team)
+	return response(http.StatusNoContent), nil
+}
+
+func (f *fakeRepoAPI) RepoJSON(_ context.Context, owner, name string) (map[string]any, error) {
+	return maps.Clone(f.settings[repoKey(owner+"/"+name)]), nil
+}
+
+func (f *fakeRepoAPI) PatchRepo(_ context.Context, owner, name string, fields map[string]any) error {
+	key := repoKey(owner + "/" + name)
+	if f.settings[key] == nil {
+		f.settings[key] = map[string]any{}
+	}
+	maps.Copy(f.settings[key], fields)
+	f.writes = append(f.writes, "patch "+strings.Join(slices.Sorted(maps.Keys(fields)), ","))
+	return nil
+}
+
+func (f *fakeRepoAPI) BranchProtectionsJSON(_ context.Context, owner, name string) ([]map[string]any, error) {
+	return f.protections[repoKey(owner+"/"+name)], nil
+}
+
+func (f *fakeRepoAPI) CreateBranchProtectionJSON(_ context.Context, owner, name string, rule map[string]any) error {
+	key := repoKey(owner + "/" + name)
+	f.protections[key] = append(f.protections[key], maps.Clone(rule))
+	f.writes = append(f.writes, fmt.Sprintf("create-rule %v", rule["rule_name"]))
+	return nil
+}
+
+func (f *fakeRepoAPI) EditBranchProtectionJSON(_ context.Context, owner, name, rule string, fields map[string]any) error {
+	for _, r := range f.protections[repoKey(owner+"/"+name)] {
+		if r["rule_name"] == rule {
+			maps.Copy(r, fields)
+		}
+	}
+	f.writes = append(f.writes, "edit-rule "+rule)
+	return nil
+}
+
+func (f *fakeRepoAPI) DeleteBranchProtectionJSON(_ context.Context, owner, name, rule string) error {
+	key := repoKey(owner + "/" + name)
+	kept := f.protections[key][:0]
+	for _, r := range f.protections[key] {
+		if r["rule_name"] != rule {
+			kept = append(kept, r)
+		}
+	}
+	f.protections[key] = kept
+	f.writes = append(f.writes, "delete-rule "+rule)
+	return nil
 }
 
 func newRepo(metaName string, spec hyperv1.RepoSpec) *hyperv1.Repo {
