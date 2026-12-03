@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	g "code.gitea.io/sdk/gitea"
@@ -108,24 +109,27 @@ func (r *OrgReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 	website := org.Spec.Website
 	if website == "" && gitea.Spec.Ingress.Host != "" {
-		website = "https://" + gitea.Spec.Ingress.Host + "/" + org.Name
+		website = "https://" + gitea.Spec.Ingress.Host + "/" + org.GiteaName()
 	}
 	want := &g.Organization{
-		Name:        org.Name,
+		Name:        org.GiteaName(),
 		FullName:    org.Spec.FullName,
 		Description: org.Spec.Description,
 		Website:     website,
 		Location:    org.Spec.Location,
 		Visibility:  org.Spec.Visibility,
 	}
-	o, resp, err := h.GetOrg(org.Name)
+	o, resp, err := h.GetOrg(org.GiteaName())
 	if err != nil && resp.StatusCode != 404 {
 		return ctrl.Result{}, err
 	}
 	if resp.StatusCode == 200 {
+		if err := fixOrgNameCase(ctx, r.h, o.Name, org.GiteaName()); err != nil {
+			return ctrl.Result{}, err
+		}
 		if !compare(want, o) {
 			logger.Info("updating org")
-			if _, err := r.h.EditOrg(org.Name, g.EditOrgOption{
+			if _, err := r.h.EditOrg(org.GiteaName(), g.EditOrgOption{
 				FullName:    org.Spec.FullName,
 				Description: org.Spec.Description,
 				Website:     website,
@@ -141,7 +145,7 @@ func (r *OrgReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, r.markProvisioned(ctx, org)
 	}
 	_, _, err = r.h.CreateOrg(g.CreateOrgOption{
-		Name:        org.Name,
+		Name:        org.GiteaName(),
 		FullName:    org.Spec.FullName,
 		Description: org.Spec.Description,
 		Website:     website,
@@ -193,7 +197,7 @@ func (r *OrgReconciler) reconcileTeams(ctx context.Context, org *hyperv1.Org) er
 	if err != nil {
 		return err
 	}
-	teams, _, err := r.h.SearchOrgTeams(org.Name, &g.SearchTeamsOptions{})
+	teams, _, err := r.h.SearchOrgTeams(org.GiteaName(), &g.SearchTeamsOptions{})
 	if err != nil {
 		return err
 	}
@@ -211,7 +215,7 @@ func (r *OrgReconciler) reconcileTeams(ctx context.Context, org *hyperv1.Org) er
 		}
 	}
 	for _, t := range org.Spec.Teams {
-		if err := r.upsertTeam(ctx, &t, org.Name, effectiveMemberPolicy(&t, mapped)); err != nil {
+		if err := r.upsertTeam(ctx, &t, org.GiteaName(), effectiveMemberPolicy(&t, mapped)); err != nil {
 			return err
 		}
 	}
@@ -332,8 +336,30 @@ func (r *OrgReconciler) reconcileMembers(ctx context.Context, team *hyperv1.Team
 }
 
 func (r *OrgReconciler) deleteOrg(org *hyperv1.Org) error {
-	_, err := r.h.DeleteOrg(org.Name)
+	_, err := r.h.DeleteOrg(org.GiteaName())
 	return err
+}
+
+// orgRenamer is the part of the Gitea API that renames an organization.
+type orgRenamer interface {
+	RenameOrg(org string, opt g.RenameOrgOption) (*g.Response, error)
+}
+
+// fixOrgNameCase renames the Gitea organization current to want when the two
+// differ only in letter case. Gitea finds organizations by name regardless of
+// case, so an Org whose spec.name re-cases the existing name (itz -> ITZ) still
+// matches it, and without the rename Gitea would keep the old spelling. The
+// API rejects any other change to the name, so a larger difference is left
+// alone. It returns an error if Gitea refuses the rename.
+func fixOrgNameCase(ctx context.Context, api orgRenamer, current, want string) error {
+	if current == want || !strings.EqualFold(current, want) {
+		return nil
+	}
+	log.FromContext(ctx).Info("renaming org to fix the letter case", "from", current, "to", want)
+	if _, err := api.RenameOrg(current, g.RenameOrgOption{NewName: want}); err != nil {
+		return fmt.Errorf("renaming organization %s to %s: %w", current, want, err)
+	}
+	return nil
 }
 
 func compare(fetch, req *g.Organization) bool {
