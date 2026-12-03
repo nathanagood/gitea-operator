@@ -217,6 +217,10 @@ and the operator don't overwrite each other; the operator adopts the existing
 - Auth: `giteaPodLabels`, `giteaWorkload` (Deployment or StatefulSet) and
   `externalAuthProblem`; RBAC gained `deployments: get, patch`.
 - Runners refuse external instances.
+- No Postgres operator installed (the live cluster has none): `SetupWithManager`
+  sets `externalOnly` instead of failing, and managed Gitea resources get
+  Ready=False/`NoPostgresOperator` (`refuseManagedGitea`). Before, the operator
+  exited with "no supported Postgres CRD detected" and crash-looped.
 - Not yet done: a test on CRC against a Helm-installed Gitea shaped like the
   live one.
 

@@ -220,6 +220,11 @@ spec:
 - **Nothing is created for the instance.** No StatefulSet, database, Service,
   Ingress or admin user: the operator only checks that `url` answers with the
   token, and sets `status.ready`. Every other `spec` field is ignored. Deleting the `Gitea` resource deletes nothing.
+- **No Postgres operator is needed.** Without CloudNativePG or Zalando
+  installed, the operator starts in external-only mode: it serves Gitea
+  resources with `spec.external` and marks any other `Gitea` not ready
+  (reason `NoPostgresOperator`) without creating anything. It looks for them
+  at startup, so restart the operator after installing one.
 - **The operator must watch the namespace.** Add it to `WATCH_NAMESPACES`
   (see [Operator configuration](#operator-configuration)).
 - **Orgs, Repos and Users** refer to it by name (`spec.instance.name`) as
