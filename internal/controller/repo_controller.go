@@ -65,8 +65,9 @@ type repoAPI interface {
 // +kubebuilder:rbac:groups=hyperspike.io,resources=repoes/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=hyperspike.io,resources=repoes/finalizers,verbs=update
 
-// Reconcile creates the org repository if it is missing and keeps its
-// description, visibility and archived state in line with the spec. Deleting
+// Reconcile creates the org repository if it is missing and keeps the letter
+// case of its name, its description, visibility and archived state in line with
+// the spec. Deleting
 // the Repo deletes the repository in Gitea.
 func (r *RepoReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	repo := &hyperv1.Repo{}
@@ -164,7 +165,8 @@ func (r *RepoReconciler) removeFinalizer(ctx context.Context, repo *hyperv1.Repo
 }
 
 // syncRepo creates the org repository if it does not exist, then applies any
-// differences in description, visibility and archived state.
+// differences in name (letter case only), description, visibility and archived
+// state.
 func syncRepo(ctx context.Context, api repoAPI, owner string, repo *hyperv1.Repo) error {
 	name := repo.GiteaName()
 	current, resp, err := api.GetRepo(owner, name)
@@ -178,7 +180,7 @@ func syncRepo(ctx context.Context, api repoAPI, owner string, repo *hyperv1.Repo
 		return fmt.Errorf("getting repository %s/%s: %w", owner, name, err)
 	}
 
-	edit, changed := repoEdits(current, &repo.Spec)
+	edit, changed := repoEdits(current, name, &repo.Spec)
 	if !changed {
 		return nil
 	}
@@ -225,10 +227,18 @@ func createGiteaRepo(ctx context.Context, api repoAPI, owner, name string, spec 
 }
 
 // repoEdits returns the edit that brings current in line with spec, and
-// whether there is anything to change.
-func repoEdits(current *g.Repository, spec *hyperv1.RepoSpec) (g.EditRepoOption, bool) {
+// whether there is anything to change. name is the repository's Gitea name
+// from the spec. Gitea finds repositories by name regardless of letter case,
+// so a spec whose name differs from current only in case still matched
+// current; the edit renames it to the spec's spelling. The API rejects any
+// other change to the name.
+func repoEdits(current *g.Repository, name string, spec *hyperv1.RepoSpec) (g.EditRepoOption, bool) {
 	var edit g.EditRepoOption
 	changed := false
+	if current.Name != name {
+		edit.Name = &name
+		changed = true
+	}
 	if current.Description != spec.Description {
 		edit.Description = &spec.Description
 		changed = true

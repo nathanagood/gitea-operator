@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	g "code.gitea.io/sdk/gitea"
@@ -12,7 +13,8 @@ import (
 	hyperv1 "hyperspike.io/gitea-operator/api/v1"
 )
 
-// fakeRepoAPI is an in-memory Gitea holding repositories keyed by "owner/name".
+// fakeRepoAPI is an in-memory Gitea holding repositories keyed by
+// "owner/name". Like Gitea, it finds repositories regardless of letter case.
 type fakeRepoAPI struct {
 	repos   map[string]*g.Repository
 	creates []g.CreateRepoOption
@@ -25,9 +27,17 @@ type fakeRepoAPI struct {
 func newFakeRepoAPI(existing ...*g.Repository) *fakeRepoAPI {
 	f := &fakeRepoAPI{repos: map[string]*g.Repository{}}
 	for _, r := range existing {
-		f.repos[r.FullName] = r
+		if r.Name == "" {
+			r.Name = r.FullName[strings.Index(r.FullName, "/")+1:]
+		}
+		f.repos[repoKey(r.FullName)] = r
 	}
 	return f
+}
+
+// repoKey returns the map key for a repository's "owner/name", ignoring case.
+func repoKey(fullName string) string {
+	return strings.ToLower(fullName)
 }
 
 func response(status int) *g.Response {
@@ -38,7 +48,7 @@ func (f *fakeRepoAPI) GetRepo(owner, name string) (*g.Repository, *g.Response, e
 	if f.getErr != nil {
 		return nil, response(http.StatusInternalServerError), f.getErr
 	}
-	if r, ok := f.repos[owner+"/"+name]; ok {
+	if r, ok := f.repos[repoKey(owner+"/"+name)]; ok {
 		copied := *r
 		return &copied, response(http.StatusOK), nil
 	}
@@ -48,14 +58,18 @@ func (f *fakeRepoAPI) GetRepo(owner, name string) (*g.Repository, *g.Response, e
 func (f *fakeRepoAPI) CreateOrgRepo(org string, opt g.CreateRepoOption) (*g.Repository, *g.Response, error) {
 	f.creates = append(f.creates, opt)
 	r := &g.Repository{FullName: org + "/" + opt.Name, Name: opt.Name, Description: opt.Description, Private: opt.Private}
-	f.repos[r.FullName] = r
+	f.repos[repoKey(r.FullName)] = r
 	copied := *r
 	return &copied, response(http.StatusCreated), nil
 }
 
 func (f *fakeRepoAPI) EditRepo(owner, name string, opt g.EditRepoOption) (*g.Repository, *g.Response, error) {
 	f.edits = append(f.edits, opt)
-	r := f.repos[owner+"/"+name]
+	r := f.repos[repoKey(owner+"/"+name)]
+	if opt.Name != nil {
+		r.Name = *opt.Name
+		r.FullName = owner + "/" + *opt.Name
+	}
 	if opt.Description != nil {
 		r.Description = *opt.Description
 	}
@@ -69,7 +83,7 @@ func (f *fakeRepoAPI) EditRepo(owner, name string, opt g.EditRepoOption) (*g.Rep
 }
 
 func (f *fakeRepoAPI) DeleteRepo(owner, name string) (*g.Response, error) {
-	key := owner + "/" + name
+	key := repoKey(owner + "/" + name)
 	if _, ok := f.repos[key]; !ok {
 		return response(http.StatusNotFound), errors.New("404 Not Found")
 	}
@@ -148,6 +162,36 @@ func TestSyncRepoAppliesOnlyChangedFields(t *testing.T) {
 	e := api.edits[0]
 	if e.Description == nil || *e.Description != "new" || e.Private != nil || e.Archived != nil {
 		t.Fatalf("edit = %+v, want only description=new", e)
+	}
+}
+
+func TestSyncRepoFixesLetterCaseOfName(t *testing.T) {
+	api := newFakeRepoAPI(&g.Repository{FullName: "itz/core-cbi-safe", Private: true})
+	repo := newRepo("itz-core-cbi-safe", hyperv1.RepoSpec{Name: "core-CBI-SAFE", Private: true})
+
+	if err := syncRepo(context.Background(), api, "ITZ", repo); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.creates) != 0 {
+		t.Fatalf("creates = %+v, want none: the repo already exists", api.creates)
+	}
+	if len(api.edits) != 1 {
+		t.Fatalf("edits = %d, want 1", len(api.edits))
+	}
+	e := api.edits[0]
+	if e.Name == nil || *e.Name != "core-CBI-SAFE" || e.Description != nil || e.Private != nil || e.Archived != nil {
+		t.Fatalf("edit = %+v, want only name=core-CBI-SAFE", e)
+	}
+	if got := api.repos["itz/core-cbi-safe"].Name; got != "core-CBI-SAFE" {
+		t.Fatalf("Gitea name = %q, want %q", got, "core-CBI-SAFE")
+	}
+
+	api.edits = nil
+	if err := syncRepo(context.Background(), api, "ITZ", repo); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.edits) != 0 {
+		t.Fatalf("second sync edits = %+v, want none", api.edits)
 	}
 }
 
