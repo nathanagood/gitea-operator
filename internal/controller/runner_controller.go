@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"time"
 
@@ -113,6 +114,9 @@ func (r *RunnerReconciler) registrationToken(ctx context.Context, instance *hype
 	if err != nil {
 		logger.Error(err, "failed to build client")
 		return "", "", false, "", err
+	}
+	if git != nil && git.IsExternal() {
+		return "", "", false, "", fmt.Errorf("runners are not supported on external Gitea %s/%s", git.Namespace, git.Name)
 	}
 	instanceUrl := "http://" + git.Name + "." + git.Namespace + ".svc"
 	if git.Spec.TLS {

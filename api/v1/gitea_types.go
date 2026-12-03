@@ -82,6 +82,75 @@ type GiteaSpec struct {
 
 	// Postgres Configuration
 	Postgres PostgresSpec `json:"postgres,omitempty"`
+
+	// External points the operator at a Gitea that something else installed
+	// and runs, such as a Helm release. The operator then creates nothing for
+	// the instance (no StatefulSet, database, Service or Ingress) and every
+	// other field except ingress.host is ignored. It only checks that the API
+	// answers, and Orgs, Repos and Users on the instance are managed through
+	// that API. Auth resources need podSelector and workload as well.
+	// ingress.host, if set, is the public host name, used for Org websites.
+	// It cannot be added to or removed from an existing Gitea.
+	// +optional
+	External *ExternalSpec `json:"external,omitempty"`
+}
+
+// ExternalSpec is how the operator reaches a Gitea it does not run.
+type ExternalSpec struct {
+	// URL is the Gitea base URL as the operator reaches it, for example the
+	// in-cluster Service: http://gitea-http.techzone-gitea.svc:3000. HTTPS
+	// URLs must have a certificate the operator's system trust store accepts.
+	// +kubebuilder:validation:Pattern=`^https?://[^/\s]+(/[^\s]*)?$`
+	URL string `json:"url"`
+
+	// AdminSecretRef is the Secret, in the Gitea resource's namespace, that
+	// holds an API token of a Gitea site administrator.
+	AdminSecretRef SecretKeyRef `json:"adminSecretRef"`
+
+	// PodSelector selects the instance's Gitea pods, in the Gitea resource's
+	// namespace. Auth resources run `gitea admin auth` in a ready one, in its
+	// container named "gitea". Required for Auth resources on this instance.
+	// +optional
+	PodSelector map[string]string `json:"podSelector,omitempty"`
+
+	// Workload is the Deployment or StatefulSet that runs those pods. Gitea
+	// loads authentication sources only at startup, so after an Auth change
+	// the operator restarts it by setting an annotation on its pod template,
+	// as `kubectl rollout restart` does. Required for Auth resources on this
+	// instance.
+	// +optional
+	Workload *WorkloadRef `json:"workload,omitempty"`
+}
+
+// WorkloadRef names a Deployment or StatefulSet in the referring resource's
+// namespace.
+type WorkloadRef struct {
+	// Kind of the workload.
+	// +kubebuilder:validation:Enum=Deployment;StatefulSet
+	Kind string `json:"kind"`
+
+	// Name of the workload.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+}
+
+// SecretKeyRef selects a key of a Secret in the referring resource's
+// namespace.
+type SecretKeyRef struct {
+	// Name of the Secret.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Key in the Secret's data. Defaults to "token".
+	// +kubebuilder:default:=token
+	// +optional
+	Key string `json:"key,omitempty"`
+}
+
+// IsExternal reports whether the operator only connects to this instance
+// instead of running it.
+func (g *Gitea) IsExternal() bool {
+	return g.Spec.External != nil
 }
 
 type PostgresSpec struct {
@@ -132,6 +201,7 @@ type GiteaStatus struct {
 // +kubebuilder:subresource:status
 
 // Gitea is the Schema for the gitea API
+// +kubebuilder:validation:XValidation:rule="has(self.spec.external) == has(oldSelf.spec.external)",message="spec.external cannot be added to or removed from an existing Gitea"
 // +kubebuilder:printcolumn:name="Ready",type="boolean",JSONPath=`.status.ready`
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:printcolumn:name="Hostname",type="string",priority=1,JSONPath=".spec.hostname"

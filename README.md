@@ -4,7 +4,7 @@ A Kubernetes-Operator to deploy and Manage [Gitea](https://github.com/go-gitea/g
 
 ## Description
 
-deploy a gitea instance and manage users, ssh keys, organizations, organization teams, repos, and authentication sources.
+deploy a gitea instance and manage users, ssh keys, organizations, organization teams, repos, and authentication sources. It can also manage that data on a Gitea it does not run, such as one installed with Helm (see [External Gitea instances](#external-gitea-instances-specexternal)).
 
 ## Authentication sources (`Auth`)
 
@@ -135,6 +135,109 @@ teams:
 > 2. **The value is saved on existing teams.** Every team created under the old
 >    CRD has `memberPolicy: Exact` stored, which overrides the group-mapped
 >    default. Remove the field from those teams (or recreate the Org).
+
+## Organizations (`Org`)
+
+`fullname`, `description`, `website`, `location` and `visibility` are kept as
+the spec has them: a field left out is kept empty in Gitea, and a missing or
+unknown `visibility` means `private`. (Older versions filled an empty `website`
+with `https://<ingress host>/<org>`; they no longer do.)
+
+## Repositories (`Repo`)
+
+Besides `description`, `private` and `archived`, a `Repo` can manage:
+
+| Field | Left out | Set |
+|---|---|---|
+| `default_branch` | left alone (Gitea uses `main` on creation) | kept in line; Gitea refuses a branch that doesn't exist in a repository with commits |
+| `settings` | left alone | each listed setting is kept in line; unlisted settings are left alone |
+| `teams` | team access is left alone | exactly these teams have access (`[]`: none) |
+| `branch_protections` | rules are left alone | exactly these rules, in this priority order (`[]`: none) |
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Repo
+metadata:
+  name: itz-tools
+spec:
+  org: {name: itz}
+  name: tools
+  private: true
+  default_branch: main
+  settings:                    # Gitea API names (PATCH /repos/{owner}/{repo})
+    has_actions: false
+    default_merge_style: fast-forward-only
+  teams: [Development, Architecture]
+  branch_protections:          # first = highest priority
+  - rule_name: main            # branch name or glob
+    required_approvals: 1
+    block_on_rejected_reviews: true
+  - rule_name: release/*
+    enable_push: false
+```
+
+- **`teams`** grants access to teams of the owning org that don't already
+  have it. Teams with "include all repositories", and `Owners`, reach every
+  repository anyway and are never added or removed here. Team names match
+  regardless of letter case.
+- **`branch_protections`** uses the field names of Gitea's branch protection
+  API. A field left out of a rule is sent as off, empty or zero, so a rule is
+  exactly what the spec says; changes made in the web UI are overwritten.
+  Rules are matched by `rule_name`; renaming a rule deletes the old one and
+  creates the new one.
+- **`settings`** covers the units (`has_issues`, `has_wiki`, `has_actions`,
+  ...), `projects_mode`, the allowed merge styles, `default_merge_style`,
+  `default_update_style`, `default_delete_branch_after_merge`,
+  `default_allow_maintainer_edit` and `ignore_whitespace_conflicts`. See
+  `kubectl explain repo.spec.settings`.
+
+## External Gitea instances (`spec.external`)
+
+The operator can manage the data on a Gitea that something else installed and
+runs, such as the official Helm chart. Create a `Gitea` resource with
+`spec.external` instead of the usual settings:
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Gitea
+metadata:
+  name: git-techzone
+  namespace: techzone-gitea        # the namespace the Gitea pods run in
+spec:
+  external:
+    url: http://gitea-http.techzone-gitea.svc:3000
+    adminSecretRef:
+      name: gitea-operator-token   # key defaults to "token"
+    # Only needed for Auth resources:
+    podSelector:
+      app.kubernetes.io/name: gitea
+      app.kubernetes.io/instance: gitea
+    workload:
+      kind: Deployment
+      name: gitea
+```
+
+- **Nothing is created for the instance.** No StatefulSet, database, Service,
+  Ingress or admin user: the operator only checks that `url` answers with the
+  token, and sets `status.ready`. Every other `spec` field is ignored. Deleting the `Gitea` resource deletes nothing.
+- **The operator must watch the namespace.** Add it to `WATCH_NAMESPACES`
+  (see [Operator configuration](#operator-configuration)).
+- **Orgs, Repos and Users** refer to it by name (`spec.instance.name`) as
+  usual, and are managed through the API.
+- **The token** must belong to a Gitea site administrator. Create it in Gitea
+  (for example `gitea admin user generate-access-token --username <admin>
+  --scopes all`) and store it in the Secret; the operator never creates one.
+- **Auth resources** need `podSelector` (the Gitea pods, with a container
+  named `gitea`) and `workload` (the Deployment or StatefulSet that runs them).
+  The operator runs `gitea admin auth` in a ready pod and restarts the workload
+  with a pod template annotation, as `kubectl rollout restart` does. With a
+  rolling update and more than one replica this causes no outage. Without
+  both fields an `Auth` reports `ExternalInstanceIncomplete` and changes
+  nothing. **Remove the source from the Helm values** (`gitea.oauth`) before an
+  `Auth` manages it: the chart re-applies its values on every pod start, so
+  the two would overwrite each other.
+- **Runners** are not supported on an external instance.
+- `spec.external` cannot be added to or removed from an existing `Gitea`.
 
 ## Operator configuration
 

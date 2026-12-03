@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"code.gitea.io/sdk/gitea"
@@ -17,12 +19,13 @@ import (
 	cmetav1 "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	hyperv1 "hyperspike.io/gitea-operator/api/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type Client struct {
 	*gitea.Client
-	Instance   *hyperv1.Gitea
+	Instance *hyperv1.Gitea
+	// URL is the base URL the client talks to.
+	URL        string
 	httpClient *http.Client
 	CA         []byte
 	token      string
@@ -46,6 +49,9 @@ func BuildFromOrg(ctx context.Context, r rclient.Client, instance *hyperv1.OrgRe
 	return Build(ctx, r, &org.Spec.Instance, "")
 }
 
+// Build returns an API client for the Gitea instance that instance refers to,
+// and the instance itself. It returns nil, nil, nil while the instance is not
+// ready yet, so callers can requeue.
 func Build(ctx context.Context, r rclient.Client, instance *hyperv1.InstanceType, ns string) (*Client, *hyperv1.Gitea, error) {
 	logger := log.FromContext(ctx)
 
@@ -62,45 +68,97 @@ func Build(ctx context.Context, r rclient.Client, instance *hyperv1.InstanceType
 	if !git.Status.Ready {
 		return nil, nil, nil
 	}
-	var err error
-	c := Client{}
-	url := "http://" + git.Name + "." + git.Namespace + ".svc"
+	c, err := Connect(ctx, r, git)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c, git, nil
+}
+
+// Connect returns an API client for git and checks that its API answers. It
+// does not look at git's status, so the Gitea controller can use it to decide
+// whether an external instance is ready.
+func Connect(ctx context.Context, r rclient.Client, git *hyperv1.Gitea) (*Client, error) {
+	logger := log.FromContext(ctx)
+
+	ep, err := resolveEndpoint(ctx, r, git)
+	if err != nil {
+		return nil, err
+	}
+	g, err := gitea.NewClient(ep.url, gitea.SetContext(ctx), gitea.SetToken(ep.token), gitea.SetHTTPClient(ep.httpClient))
+	if err != nil {
+		logger.Error(err, "failed to create client for "+ep.url)
+		return nil, err
+	}
+	if _, _, err := g.ServerVersion(); err != nil {
+		logger.Error(err, "failed to get server version "+ep.url)
+		return nil, err
+	}
+	return &Client{Client: g, Instance: git, URL: ep.url, httpClient: ep.httpClient, CA: ep.ca, token: ep.token}, nil
+}
+
+// endpoint is where and how the operator reaches a Gitea API.
+type endpoint struct {
+	url        string
+	token      string
+	ca         []byte
+	httpClient *http.Client
+}
+
+func resolveEndpoint(ctx context.Context, r rclient.Client, git *hyperv1.Gitea) (endpoint, error) {
+	if git.IsExternal() {
+		return externalEndpoint(ctx, r, git)
+	}
+	return managedEndpoint(ctx, r, git)
+}
+
+// externalEndpoint reads the URL and admin token of an instance the operator
+// does not run from spec.external.
+func externalEndpoint(ctx context.Context, r rclient.Client, git *hyperv1.Gitea) (endpoint, error) {
+	ref := git.Spec.External.AdminSecretRef
+	key := ref.Key
+	if key == "" {
+		key = "token"
+	}
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: git.Namespace}, secret); err != nil {
+		return endpoint{}, fmt.Errorf("getting admin token secret %s/%s: %w", git.Namespace, ref.Name, err)
+	}
+	token := string(secret.Data[key])
+	if token == "" {
+		return endpoint{}, fmt.Errorf("admin token secret %s/%s has no value for key %q", git.Namespace, ref.Name, key)
+	}
+	return endpoint{
+		url:        strings.TrimSuffix(git.Spec.External.URL, "/"),
+		token:      token,
+		httpClient: httpClient(ctx, nil),
+	}, nil
+}
+
+// managedEndpoint returns the in-cluster Service URL and the admin token the
+// operator created for an instance it runs.
+func managedEndpoint(ctx context.Context, r rclient.Client, git *hyperv1.Gitea) (endpoint, error) {
+	logger := log.FromContext(ctx)
+
+	ep := endpoint{url: "http://" + git.Name + "." + git.Namespace + ".svc"}
 	if git.Spec.TLS {
-		url = "https://" + git.Name + "." + git.Namespace + ".svc"
-		c.CA, err = getCACertificate(ctx, r, git)
+		ep.url = "https://" + git.Name + "." + git.Namespace + ".svc"
+		ca, err := getCACertificate(ctx, r, git)
 		if err != nil {
 			logger.Error(err, "failed to get ca certificate")
-			return nil, nil, err
+			return endpoint{}, err
 		}
-		c.httpClient = httpClient(ctx, c.CA)
-	} else {
-		c.httpClient = httpClient(ctx, nil)
+		ep.ca = ca
 	}
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      git.Name + "-admin",
-			Namespace: git.Namespace,
-		},
-	}
+	ep.httpClient = httpClient(ctx, ep.ca)
+
+	secret := &corev1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Name: git.Name + "-admin", Namespace: git.Namespace}, secret); err != nil {
 		logger.Error(err, "failed getting admin secret "+git.Name+"-admin ")
-		return nil, nil, err
+		return endpoint{}, err
 	}
-	c.token = string(secret.Data["token"])
-	g, err := gitea.NewClient(url, gitea.SetContext(ctx), gitea.SetToken(c.token), gitea.SetHTTPClient(c.httpClient))
-	if err != nil {
-		logger.Error(err, "failed to create client for "+url)
-		return nil, nil, err
-	}
-	_, _, err = g.ServerVersion()
-	if err != nil {
-		logger.Error(err, "failed to get server version "+url)
-		return nil, nil, err
-	}
-
-	c.Client = g
-	c.Instance = git
-	return &c, git, nil
+	ep.token = string(secret.Data["token"])
+	return ep, nil
 }
 
 func httpClient(ctx context.Context, CA []byte) *http.Client {

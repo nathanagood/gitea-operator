@@ -199,6 +199,56 @@ Phase 4 will be a **fresh install** on CRC (delete `gitea-test`,
 
 ---
 
+## External Gitea instances (branch `feat/external-instance`, 2026-12-03)
+
+**Decision (owner):** the live `git.techzone.ibm.com` Gitea is a Helm release
+(official chart, namespace `techzone-gitea`, Deployment `gitea`, 3 replicas,
+Postgres-HA, Valkey). Helm keeps running the instance; the operator manages
+its data (Orgs, teams, Repos, Users) **and its OIDC Auth source**. The Helm
+values' `gitea.oauth` entry (`IBMid`) is being removed by the owner so Helm
+and the operator don't overwrite each other; the operator adopts the existing
+`IBM Security Verify` source by name.
+
+- `Gitea.spec.external` {url, adminSecretRef, podSelector, workload}; the
+  Gitea controller returns early (`reconcileExternal` in `gitea_external.go`)
+  and creates nothing. CEL forbids adding/removing `spec.external`.
+- `hclient.Connect` resolves managed vs external endpoints; `Build` = ready
+  check + `Connect`.
+- Auth: `giteaPodLabels`, `giteaWorkload` (Deployment or StatefulSet) and
+  `externalAuthProblem`; RBAC gained `deployments: get, patch`.
+- Runners refuse external instances.
+- Not yet done: a test on CRC against a Helm-installed Gitea shaped like the
+  live one.
+
+### Exact configuration (same branch, 2026-12-03)
+
+**Goal (owner):** the live instance is the source of truth;
+`gitea-yaml-configuration` is generated from a read-only snapshot of it
+(`scripts/snapshot-gitea.sh` → `generate-from-snapshot.py`), and
+`predict-operator-actions.py` must predict zero operator actions against live
+(it does, for 6 orgs, 47 teams, 703 repos). Applied to CRC, everything but
+team members and repo contents must match.
+
+- Repo: `default_branch` is now enforced after creation; new `settings`
+  (`*RepoSettings`, pointer fields: set = enforced), `teams` (`*[]string`) and
+  `branch_protections` (`*[]BranchProtection`). For the lists, **nil = unmanaged,
+  `[]` = none** (owner's choice). Team access lives on the Repo (owner's
+  choice), skips Owners and include-all-repos teams, matches names
+  case-insensitively.
+- Branch protection: list order = priority (1-based). Each rule is sent whole
+  (`desiredProtection` fills every field with its zero value), so edits made
+  in the UI are reverted. JSON field names are Gitea's API names.
+- `internal/client/rest.go`: `Client.JSON` plus repo/protection helpers, for
+  fields the SDK lacks (settings, protections, team visibility).
+- Team: `visibility` (Gitea 1.27, not in the SDK; `org_team_visibility.go`).
+  `teamNeedsEdit` replaced the always-true `compareTeams`.
+- Org: `desiredOrg`; the empty-website default (`https://<ingress host>/<org>`)
+  is gone, and an unset visibility now compares as `private` (before, it edited
+  the org on every reconcile).
+- `SearchOrgTeams` still isn't paged (30 teams max); live orgs have at most 14.
+
+---
+
 ## Release pipeline (verified working)
 
 The CI is already configured to build and push to `ghcr.io`. It was tested end to

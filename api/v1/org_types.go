@@ -93,6 +93,12 @@ type Team struct {
 	// +kubebuilder:validation:Enum=Exact;Additive;Ignore
 	// +optional
 	MemberPolicy TeamMemberPolicy `json:"memberPolicy,omitempty"`
+
+	// Visibility of the team within the organization (Gitea 1.27 and later).
+	// When unset, the operator leaves it as it is in Gitea.
+	// +kubebuilder:validation:Enum=public;limited;private
+	// +optional
+	Visibility string `json:"visibility,omitempty"`
 }
 
 // TeamUnitAccess is a team's access level for one repository unit.

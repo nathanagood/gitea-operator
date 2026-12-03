@@ -153,6 +153,9 @@ func (r *GiteaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		logger.Error(err, "failed to get Gitea")
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if gitea.IsExternal() {
+		return r.reconcileExternal(ctx, &gitea)
+	}
 	res, err := r.reconcileGitea(ctx, &gitea)
 	if err != nil {
 		return res, err

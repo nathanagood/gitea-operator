@@ -80,6 +80,13 @@ rules:
 - apiGroups:
   - apps
   resources:
+  - deployments
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - apps
+  resources:
   - statefulsets
   verbs:
   - create
