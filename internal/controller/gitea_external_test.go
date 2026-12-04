@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	hyperv1 "hyperspike.io/gitea-operator/api/v1"
 )
@@ -332,5 +334,45 @@ func TestAuthOnIncompleteExternalInstanceChangesNothing(t *testing.T) {
 	}
 	if len(got.Status.Conditions) == 0 || got.Status.Conditions[0].Reason != "ExternalInstanceIncomplete" {
 		t.Fatalf("conditions = %+v, want ExternalInstanceIncomplete", got.Status.Conditions)
+	}
+}
+
+// The operator may get and patch the Gitea workload but not list or watch it,
+// so the manager's cached client cannot read it (its first read starts an
+// informer the API server refuses, and blocks). The restart must read the
+// workload through APIReader.
+func TestAuthReadsExternalWorkloadWithoutTheCache(t *testing.T) {
+	gitea := newExternalGitea("http://gitea-http:3000")
+	gitea.Status.Ready = true
+	auth := &hyperv1.Auth{
+		ObjectMeta: metav1.ObjectMeta{Name: "ibm-security-verify", Namespace: externalNamespace},
+		Spec: hyperv1.AuthSpec{
+			Name:         "IBM Security Verify",
+			Provider:     "openidConnect",
+			Instance:     hyperv1.InstanceType{Name: "git-techzone"},
+			ClientID:     corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "oidc"}, Key: "client-id"},
+			ClientSecret: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "oidc"}, Key: "client-secret"},
+		},
+	}
+	oidc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "oidc", Namespace: externalNamespace},
+		Data: map[string][]byte{"client-id": []byte("id"), "client-secret": []byte("secret")}}
+	kube := newExternalFakeClient(t, gitea, auth, oidc, helmDeployment(), readyHelmPod("gitea-abc"))
+	cached := interceptor.NewClient(kube.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok {
+				return errors.New("deployments.apps is forbidden: cannot list resource \"deployments\"")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	executor := &fakePodExecutor{listOutput: "ID\tName\tType\tEnabled\n7\tIBM Security Verify\tOAuth2\ttrue\n"}
+	r := &AuthReconciler{Client: cached, Scheme: kube.Scheme(), Executor: executor, APIReader: kube}
+
+	key := types.NamespacedName{Name: "ibm-security-verify", Namespace: externalNamespace}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if deploymentTemplateAnnotations(t, kube)[authAnnotationKey(auth)] == "" {
+		t.Fatal("the Helm Deployment was not restarted to load the source")
 	}
 }
