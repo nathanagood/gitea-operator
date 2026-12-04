@@ -45,7 +45,7 @@ func (r *AuthReconciler) restartGiteaForAuth(ctx context.Context, gitea *hyperv1
 		return err
 	}
 	kind := workload.GetObjectKind().GroupVersionKind().Kind
-	if err := r.Get(ctx, client.ObjectKeyFromObject(workload), workload); err != nil {
+	if err := r.workloadReader().Get(ctx, client.ObjectKeyFromObject(workload), workload); err != nil {
 		return fmt.Errorf("getting gitea %s %s: %w", kind, workload.GetName(), err)
 	}
 	key := authAnnotationKey(auth)
@@ -71,6 +71,15 @@ func (r *AuthReconciler) restartGiteaForAuth(ctx context.Context, gitea *hyperv1
 		return fmt.Errorf("restarting gitea %s %s: %w", kind, workload.GetName(), err)
 	}
 	return nil
+}
+
+// workloadReader returns the reader for the Gitea workload: the uncached
+// APIReader, or Client when none is set.
+func (r *AuthReconciler) workloadReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 // giteaWorkload returns an empty object, with its kind, name and namespace

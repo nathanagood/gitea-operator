@@ -60,6 +60,12 @@ type AuthReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Executor PodExecutor
+	// APIReader reads the Gitea workload straight from the API server. The
+	// operator may only get and patch Deployments and StatefulSets, not list
+	// or watch them, so the cached Client cannot read them: its first read
+	// would start an informer that the API server refuses, and block. Nil
+	// means Client (tests).
+	APIReader client.Reader
 }
 
 // giteaAuthSource is one row of `gitea admin auth list`.

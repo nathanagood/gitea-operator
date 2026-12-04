@@ -208,9 +208,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&controller.AuthReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Executor: podExecutor,
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Executor:  podExecutor,
+		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Auth")
 		os.Exit(1)
